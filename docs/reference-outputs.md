@@ -13,12 +13,21 @@ At the end of every run (`workflow.onComplete`, `bin/write_provenance.py`) one
 It is non-blocking: any failure only logs a warning and never fails the run.
 
 ```json
-{"pipeline": "SVcaller <git describe>", "svcaller_commit": "<HEAD, +-dirty>",
+{"pipeline": "SVcaller <git describe>", "svcaller_commit": "<HEAD, +-dirty or +-unverified>",
  "generated_utc": "...", "sample": "...", "reference": {"path": "<ref_fasta>"},
  "tools": {"manta": "1.6.0", "delly": "1.2.6", "annotsv": "3.4.6", "expansionhunter": "5.0.0",
            "gatk": "...", "samtools": "...", "...": "..."},
  "images": {"manta": "quay.io/biocontainers/manta:1.6.0--py27h9948957_6", "...": "..."}}
 ```
+
+Version suffix rule (`repo_state()` in `bin/write_provenance.py`, same rule in `bin/reannotate_sv.sh`): `-dirty` means a tracked file
+differs from HEAD, i.e. the pipeline code or config that produced the result is uncommitted. Untracked files (results, logs, work dirs,
+per-sample files) never count. `-unverified` means `git status` itself failed, so cleanliness is unknown; it is never stamped clean. Check a
+production checkout with `git status --porcelain --untracked-files=no`: any listed file (for example a site-edited `conf/local.config`) is a real
+difference to commit or revert, not to hide. If no commit can be read at all (no git, or not a checkout) both fields read `not reported`, on every path. One implementation
+(`write_provenance.repo_state()`) serves the start-of-run stub, the final document and `bin/reannotate_sv.sh`. The state is taken at
+the START of the run and kept: the end-of-run document never replaces it, and if the tree differs at the end it adds
+`svcaller_commit_at_end` and a note. Existing provenance.json files keep the version they recorded.
 
 Each tool version is queried from the tool itself inside its own already-local container
 (`docker run --rm <image> <tool> --version`, no pulls); if the tool or image cannot answer, the

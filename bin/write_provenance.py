@@ -50,18 +50,29 @@ def git(args):
 
 
 def repo_state():
-    """(describe, commit) of the SVcaller checkout; commit gets -dirty when the tree is."""
+    """(describe, commit) of the SVcaller checkout; the only implementation of the version stamp.
+
+    "-dirty": tracked files differ from HEAD (untracked run outputs never count).
+    "-unverified": git status itself failed, so cleanliness is unknown (never read as clean).
+    Both "not reported": no commit could be read at all (no git, or not a checkout).
+    A failed `git describe` keeps the commit and falls back to its 7-character prefix.
+    """
     try:
         commit = git(["rev-parse", "HEAD"])
-        dirty = bool(git(["status", "--porcelain", "--untracked-files=no"]))
-        describe = git(["describe", "--tags", "--always"]) or commit[:7]
-        if dirty:
-            commit += "-dirty"
-            describe += "-dirty"
-        return describe, commit
     except Exception as e:  # noqa: BLE001
         warn(f"git state unavailable: {e}")
         return NR, NR
+    try:
+        describe = git(["describe", "--tags", "--always"]) or commit[:7]
+    except Exception as e:  # noqa: BLE001
+        warn(f"git describe failed, using short commit: {e}")
+        describe = commit[:7]
+    try:
+        suffix = "-dirty" if git(["status", "--porcelain", "--untracked-files=no"]) else ""
+    except Exception as e:  # noqa: BLE001
+        warn(f"git status failed, version marked unverified: {e}")
+        suffix = "-unverified"
+    return describe + suffix, commit + suffix
 
 
 def parse_images(config_path):
@@ -103,7 +114,9 @@ def query_version(image, cmd, timeout=90):
         return None
 
 
-def build(sample, ref_fasta, images_map, querier=query_version, state=None):
+def build(sample, ref_fasta, images_map, querier=query_version, state=None, end_state=None):
+    """state = code state at the START of the run (what made the results); end_state, when it
+    differs, is recorded as svcaller_commit_at_end and never replaces it."""
     describe, commit = state or repo_state()
     tools, images = {}, {}
     for tool, (proc, cmd) in TOOLS.items():
@@ -116,7 +129,7 @@ def build(sample, ref_fasta, images_map, querier=query_version, state=None):
             except Exception as e:  # noqa: BLE001
                 warn(f"{tool}: {e}")
         tools[tool] = v or NR
-    return {
+    doc = {
         "pipeline": f"SVcaller {describe}",
         "svcaller_commit": commit,
         "generated_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -125,12 +138,16 @@ def build(sample, ref_fasta, images_map, querier=query_version, state=None):
         "tools": tools,
         "images": images,
     }
+    if end_state is not None and end_state[1] != commit:
+        doc["svcaller_commit_at_end"] = end_state[1]
+        doc["note"] = "code state changed during the run; svcaller_commit is the state at the start"
+    return doc
 
 
-def write(outdir, sample, ref_fasta, images_map, querier=query_version, state=None):
+def write(outdir, sample, ref_fasta, images_map, querier=query_version, state=None, end_state=None):
     """Returns the path written, or None.  Never raises."""
     try:
-        doc = build(sample, ref_fasta, images_map, querier, state)
+        doc = build(sample, ref_fasta, images_map, querier, state, end_state)
         d = os.path.join(outdir, sample)
         os.makedirs(d, exist_ok=True)
         path = os.path.join(d, "provenance.json")
@@ -148,14 +165,25 @@ def write(outdir, sample, ref_fasta, images_map, querier=query_version, state=No
 def main(argv=None):
     try:
         ap = argparse.ArgumentParser()
-        ap.add_argument("--outdir", required=True)
-        ap.add_argument("--sample", action="append", required=True)
+        ap.add_argument("--print-state", action="store_true",
+                        help="print the version stamp as 'describe<TAB>commit' and exit")
+        ap.add_argument("--start-describe", help="stamp taken at the start of the run")
+        ap.add_argument("--start-commit", help="stamp taken at the start of the run")
+        ap.add_argument("--outdir")
+        ap.add_argument("--sample", action="append")
         ap.add_argument("--ref-fasta", default=NR)
         ap.add_argument("--docker-config", default=os.path.join(REPO, "conf", "docker.config"))
         a = ap.parse_args(argv)
+        if a.print_state:
+            print("\t".join(repo_state()))
+            return 0
+        if not a.outdir or not a.sample:
+            raise SystemExit(2)
+        start = (a.start_describe, a.start_commit) if a.start_commit else None
+        end = repo_state() if start else None
         images_map = parse_images(a.docker_config)
         for s in a.sample:
-            p = write(a.outdir, s, a.ref_fasta, images_map)
+            p = write(a.outdir, s, a.ref_fasta, images_map, state=start, end_state=end)
             if p:
                 print(f"[provenance] wrote {p}")
     except SystemExit:

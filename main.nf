@@ -23,17 +23,23 @@ def sample_ids() {
 
 def write_provenance_stub() {
     try {
+        // One implementation of the version stamp: write_provenance.repo_state() (-dirty, -unverified).
+        // Taken once here and kept: onComplete passes it back, so the results are always stamped with
+        // the code that started the run.
+        def describe = 'not reported'
         def commit = 'not reported'
         try {
-            def g = new ProcessBuilder(['git', '-C', projectDir.toString(), 'rev-parse', 'HEAD'])
-                .redirectErrorStream(true).start()
+            def g = new ProcessBuilder(['python3', "${projectDir}/bin/write_provenance.py".toString(), '--print-state'])
+                .redirectErrorStream(false).start()
             def out = g.inputStream.text.trim()
-            if (g.waitFor() == 0 && out) commit = out
+            def parts = out.split('\t')
+            if (g.waitFor() == 0 && parts.size() == 2) { describe = parts[0]; commit = parts[1] }
         } catch (Throwable ignored) { }
+        startState = [describe: describe, commit: commit]
         sample_ids().each { s ->
             def d = new File("${params.outdir}/${s}".toString())
             d.mkdirs()
-            def doc = [pipeline: "SVcaller ${workflow.manifest.version ?: ''}".trim(),
+            def doc = [pipeline: "SVcaller ${describe}",
                        svcaller_commit: commit,
                        generated_utc: new Date().format("yyyy-MM-dd'T'HH:mm:ss'Z'", TimeZone.getTimeZone('UTC')),
                        sample: s, reference: [path: params.ref_fasta.toString()],
@@ -56,6 +62,9 @@ def write_provenance() {
             List<String> cmd = ['python3', "${projectDir}/bin/write_provenance.py".toString(),
                                 '--outdir', "${params.outdir}".toString(),
                                 '--ref-fasta', "${params.ref_fasta}".toString()]
+            if (binding.hasVariable('startState')) {
+                cmd.addAll(['--start-describe', startState.describe.toString(), '--start-commit', startState.commit.toString()])
+            }
             ids.each { cmd.addAll(['--sample', it.toString()]) }
             def pr = new ProcessBuilder(cmd).redirectErrorStream(true).start()
             pr.inputStream.eachLine { log.info it }

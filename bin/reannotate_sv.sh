@@ -89,11 +89,13 @@ D "$UT" python3 "$REPO/bin/depth_check.py" "$S.gnomad_filtered.tsv" "$VBAM" "$S.
 STEPS+=(ANNOTSV sv_af_filter caller_consensus depth_check)
 [ -s "$S.filtered.tsv" ] || { echo "ERROR: no $S.filtered.tsv written" >&2; exit 1; }
 # --- provenance: names the version that produced filtered.tsv, keeps the original run's version as origin ---
-COMMIT=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)
-[ -z "$(git -C "$REPO" status --porcelain --untracked-files=no 2>/dev/null)" ] || COMMIT="$COMMIT-dirty"
-python3 -I - "$S" "$OUT/provenance.json" "$COMMIT" "$ANN" "$UT" "$VCF" "$VBAM" "${PON:-none}" "${ORIGIN:-}" "${STEPS[*]}" <<'PY'
+# version stamp: the one implementation in write_provenance.repo_state() (-dirty / -unverified / "not reported")
+python3 -I - "$S" "$OUT/provenance.json" "$REPO" "$ANN" "$UT" "$VCF" "$VBAM" "${PON:-none}" "${ORIGIN:-}" "${STEPS[*]}" <<'PY'
 import datetime, json, os, sys
-s, out, commit, ann, ut, vcf, bam, pon, origin, steps = sys.argv[1:11]
+s, out, repo, ann, ut, vcf, bam, pon, origin, steps = sys.argv[1:11]
+sys.path.insert(0, os.path.join(repo, "bin"))
+import write_provenance
+describe, commit = write_provenance.repo_state()
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 o = None
 if origin and os.path.exists(origin):
@@ -101,7 +103,7 @@ if origin and os.path.exists(origin):
 doc = dict(o) if o else {"sample": s, "tools": {}, "images": {}}
 orig = ({"pipeline": o.get("pipeline"), "svcaller_commit": o.get("svcaller_commit"), "generated_utc": o.get("generated_utc")}
         if o else {"pipeline": "not reported by pipeline", "note": "the original run wrote no provenance.json"})
-doc.update({"pipeline": f"SVcaller {commit[:7]}{'-dirty' if commit.endswith('-dirty') else ''} (SV table re-annotated {now[:10]}; original run: {orig.get('pipeline')})",
+doc.update({"pipeline": f"SVcaller {describe} (SV table re-annotated {now[:10]}; original run: {orig.get('pipeline')})",
             "svcaller_commit": commit, "generated_utc": now, "sample": s})
 doc.setdefault("tools", {})["annotsv"] = ann.split(":")[-1].split("--")[0]
 doc.setdefault("images", {}).update({"annotsv": ann, "utils": ut})
