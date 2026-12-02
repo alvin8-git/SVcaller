@@ -112,4 +112,5 @@ doc["reannotation"] = {"date_utc": now, "svcaller_commit": commit, "steps_rerun"
 open(out, "w").write(json.dumps(doc, indent=2) + "\n")
 PY
 [ -z "$RBAM" ] || rm -f "$OUT/$S.filtered.bam" "$OUT/$S.filtered.bam.bai"
+COMMIT=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["svcaller_commit"])' "$OUT/provenance.json")   # was never assigned: set -u aborted after the outputs were written
 echo "OK $S rows=$(($(wc -l < "$S.filtered.tsv") - 1)) svcaller=$COMMIT steps=${STEPS[*]}"

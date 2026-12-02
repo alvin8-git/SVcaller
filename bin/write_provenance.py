@@ -144,11 +144,30 @@ def build(sample, ref_fasta, images_map, querier=query_version, state=None, end_
     return doc
 
 
-def write(outdir, sample, ref_fasta, images_map, querier=query_version, state=None, end_state=None):
+def inv_filter_record(d, sample, run_id):
+    """The INV_PAIR_FILTER record of THIS run. With a run id (the pipeline always passes one) a record from another run, or none,
+    is reported as not run, never attached; without one (manual use) any record in the folder is attached."""
+    path = os.path.join(d, f"{sample}.inv_filter.json")
+    if not os.path.exists(path):
+        return {"status": "not run: no record in the results folder"} if run_id else None
+    try:
+        rec = json.load(open(path))
+    except Exception as e:  # noqa: BLE001
+        warn(f"{path}: {e}")
+        return {"status": f"not run: record unreadable ({e})"}
+    if run_id and (rec.get("run_id") != run_id or rec.get("sample") != sample):
+        return {"status": "not run: the record in the results folder belongs to another run"}
+    return rec
+
+
+def write(outdir, sample, ref_fasta, images_map, querier=query_version, state=None, end_state=None, run_id=None):
     """Returns the path written, or None.  Never raises."""
     try:
         doc = build(sample, ref_fasta, images_map, querier, state, end_state)
         d = os.path.join(outdir, sample)
+        rec = inv_filter_record(d, sample, run_id)
+        if rec is not None:
+            doc["inv_filter"] = rec
         os.makedirs(d, exist_ok=True)
         path = os.path.join(d, "provenance.json")
         tmp = path + ".tmp"
@@ -169,6 +188,7 @@ def main(argv=None):
                         help="print the version stamp as 'describe<TAB>commit' and exit")
         ap.add_argument("--start-describe", help="stamp taken at the start of the run")
         ap.add_argument("--start-commit", help="stamp taken at the start of the run")
+        ap.add_argument("--run-id", help="Nextflow session id of this run; the INV filter record must carry it")
         ap.add_argument("--outdir")
         ap.add_argument("--sample", action="append")
         ap.add_argument("--ref-fasta", default=NR)
@@ -183,7 +203,7 @@ def main(argv=None):
         end = repo_state() if start else None
         images_map = parse_images(a.docker_config)
         for s in a.sample:
-            p = write(a.outdir, s, a.ref_fasta, images_map, state=start, end_state=end)
+            p = write(a.outdir, s, a.ref_fasta, images_map, state=start, end_state=end, run_id=a.run_id)
             if p:
                 print(f"[provenance] wrote {p}")
     except SystemExit:

@@ -61,7 +61,8 @@ def write_provenance() {
             // ProcessBuilder(List) then fails with "arraycopy: element type mismatch".
             List<String> cmd = ['python3', "${projectDir}/bin/write_provenance.py".toString(),
                                 '--outdir', "${params.outdir}".toString(),
-                                '--ref-fasta', "${params.ref_fasta}".toString()]
+                                '--ref-fasta', "${params.ref_fasta}".toString(),
+                                '--run-id', "${workflow.sessionId}".toString()]
             if (binding.hasVariable('startState')) {
                 cmd.addAll(['--start-describe', startState.describe.toString(), '--start-commit', startState.commit.toString()])
             }

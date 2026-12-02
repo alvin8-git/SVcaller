@@ -84,3 +84,12 @@ def test_options_accepted_after_positionals(tmp_path):
     db = _inputs(tmp_path)
     r = _run("S", str(tmp_path / "a.vcf.gz"), str(tmp_path / "o"), "--validated-bam", str(tmp_path / "b.bam"), "--no-sv-pon", "--annotsv-db", str(db / "x"))
     assert "Annotations_Human" in r.stderr  # parsed the option after the positionals, then rejected the bad db name
+
+
+def test_every_variable_in_the_final_echo_is_assigned():
+    """`set -u` aborted the script on the final echo ($COMMIT was never assigned) after all outputs were written."""
+    import re
+    src = open(os.path.join(REPO, "bin", "reannotate_sv.sh")).read()
+    last = [l for l in src.splitlines() if l.startswith('echo "OK ')][-1]
+    for var in set(re.findall(r"\$([A-Za-z_][A-Za-z0-9_]*)", last)):
+        assert re.search(rf"(^|[\s;(]){var}=", src.replace(last, "")), f"${var} is used in the final echo but never assigned"

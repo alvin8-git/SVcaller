@@ -2,6 +2,7 @@ include { MANTA_CALL             } from '../modules/manta/call'
 include { MANTA_RESIDUAL_REGIONS } from '../modules/manta/residual_regions'
 include { DELLY_CALL_SVTYPE; delly_inv_cap_seconds } from '../modules/delly/call'
 include { DELLY_MERGE            } from '../modules/delly/merge'
+include { INV_PAIR_FILTER        } from '../modules/delly/inv_filter'
 include { GRIDSS_CALL            } from '../modules/gridss/call'
 include { GRIDSS_CONVERT_BND     } from '../modules/gridss/convert_bnd'
 include { GRIDSS_SETUP           } from '../modules/gridss/setup'
@@ -34,10 +35,15 @@ workflow SV_CALLING {
 
     // DELLY: fan out 5 SV types in parallel. BND is listed first on purpose: it is the
     // longest type and bounds the sample's wall time, so it must claim a slot first
-    // when cores are scarce (the merge is order-independent); collect groupTuple(size:5) → merge
+    // when cores are scarce (the merge is order-independent); collect groupTuple(size:5) → merge.
+    // (INV is mixed in last: it starts after INV_PAIR_FILTER's quick measurement; ordering is not relied on.)
     // The INV cap (params.delly_inv_max_time) rides along as an input value; the other types get 0.
-    ch_delly_input = ch_validated_bam.combine(Channel.from(['BND', 'DEL', 'INS', 'INV', 'DUP']))
-        .map { meta, bam, bai, t -> [meta, bam, bai, t, t == 'INV' ? delly_inv_cap_seconds(params.delly_inv_max_time) : 0] }
+    // INV reads the output of INV_PAIR_FILTER: the validated BAM itself, or (only for a sample whose short same-strand pair
+    // rate is above params.inv_pair_threshold) that BAM without those pairs. The other four types always read the full BAM.
+    INV_PAIR_FILTER(ch_validated_bam)
+    ch_delly_input = ch_validated_bam.combine(Channel.from(['BND', 'DEL', 'INS', 'DUP']))
+        .map { meta, bam, bai, t -> [meta, bam, bai, t, 0] }
+        .mix(INV_PAIR_FILTER.out.bam.map { meta, bam, bai -> [meta, bam, bai, 'INV', delly_inv_cap_seconds(params.delly_inv_max_time)] })
     DELLY_CALL_SVTYPE(ch_delly_input, ch_fasta, ch_fai)
     DELLY_MERGE(DELLY_CALL_SVTYPE.out.vcf.groupTuple(size: 5))
 
