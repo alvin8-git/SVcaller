@@ -46,7 +46,8 @@ def _bcftools_dir(tmp_path):
             subprocess.run(["docker", "image", "inspect", BCF_IMG], capture_output=True).returncode == 0:
         w = tmp_path / "wrapbin"
         w.mkdir(exist_ok=True)
-        (w / "bcftools").write_text(f'#!/bin/bash\nexec docker run --rm -i --user {_docker_user()} -v {tmp_path}:{tmp_path} -w "$PWD" {BCF_IMG} bcftools "$@"\n')
+        real_docker = shutil.which("docker")        # absolute: another test puts a fake `docker` first on PATH
+        (w / "bcftools").write_text(f'#!/bin/bash\nexec {real_docker} run --rm -i --user {_docker_user()} -v {tmp_path}:{tmp_path} -w "$PWD" {BCF_IMG} bcftools "$@"\n')
         (w / "bcftools").chmod(0o755)
         return str(w)
     return None

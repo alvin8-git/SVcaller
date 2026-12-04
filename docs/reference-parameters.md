@@ -144,3 +144,12 @@ All profiles inherit the tiers in `conf/base.config`. On a resource-constrained 
 - [Architecture reference](reference-architecture.md) — module-by-module technical description
 - [How to run the GIAB validation](howto-run-validation.md)
 - [How to build a Panel of Normals](howto-build-pon.md)
+
+
+## Operations tools (not pipeline steps)
+
+| Tool | Use |
+|---|---|
+| `bin/reannotate_sv.sh --annotsv-db DIR (--validated-bam BAM \| --raw-bam BAM --ref-fai FAI) (--sv-pon BED \| --no-sv-pon) SAMPLE MERGED_VCF OUTDIR` | Re-run annotation, AF filter, consensus and depth check on a finished sample's merged VCF. |
+| `bin/perchr_inv.sh SAMPLE BAM OUTDIR CAP_SECONDS REF_FASTA` | Delly INV one chromosome at a time, in parallel, each under its own cap, for deep or artefact samples whose whole-genome INV does not finish. Exit 1 and no INV file if any chromosome hit its cap or failed. Results equal whole-genome INV on a normal 27x sample for 744 of 746 PASS calls. |
+| `bin/fold_delly_inv.sh SAMPLE MERGED_VCF DELLY_INV_VCF REF_FASTA OUTDIR` | Fold a completed INV result (whole-genome or from `perchr_inv.sh`) into a finished sample's merged VCF; run `reannotate_sv.sh` on the output. `FOLD_ALLOW_EMPTY=1` only when delly called no inversions. |
