@@ -71,8 +71,8 @@ ratios and method are in `<sample>.sex.json` and in the `str_summary.tsv` header
 
 Delly INV input record: `<sample>.inv_filter.tsv` and `<sample>.inv_filter.json` (`bin/inv_pair_filter.sh`, written for every sample).
 Columns of the tsv: `sample`, `rate_per_100k_pairs` (short same-strand read pairs per 100,000 pairs, chr2, 10% of pairs),
-`threshold_per_100k_pairs` (`--inv_pair_threshold`), `filtered` (yes/no: those pairs were removed from the BAM the INV step read),
-`inversions_under_1kb_not_assessed` (yes when filtered), `text` (one sentence for a report). `provenance.json` carries the json under
+`threshold_per_100k_pairs` (`--inv_pair_threshold`; the rate counts primary pairs only), `filtered` (yes/no: the short same-strand records, supplementary and secondary included, were removed from the BAM the INV step read),
+`inversions_under_1kb_not_assessed` (yes when filtered; on a normal sample 101 of 110 PASS calls up to 1 kb were lost, 99.4% of those over 1 kb kept), `text` (one sentence for a report), `removed_primary`, `removed_supplementary`, `removed_secondary` (records the filter dropped, by type; 0 when not filtered). `provenance.json` carries the json under
 `inv_filter` (the json also holds `run_id`, `input_bam`, `generated_utc` and the counts; a record from another run is shown as `status: not run`). `<sample>.sv_not_assessed.tsv` is unchanged (header only = delly INV finished).
 
 Limitation statement for the report: **alleles longer than the read length cannot be sized from short reads;

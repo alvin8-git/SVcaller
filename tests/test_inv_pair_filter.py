@@ -1,8 +1,8 @@
 """Short same-strand pair filter for the Delly INV step (bin/inv_pair_filter.sh, modules/delly/inv_filter.nf).
 
-Real samtools, small synthetic BAMs; the process itself is run under Nextflow when nextflow is installed. Asserted: the measurement
-and the filter use ONE definition (the filter removes exactly the records the measurement counts; supplementary, secondary,
-duplicate and MAPQ0 records are kept); a normal sample is measured, not flagged, its INV input is the input; measure-only modes
+Real samtools, small synthetic BAMs; the process itself is run under Nextflow when nextflow is installed. Asserted: the rate counts primary
+pairs only, the filter removes every short same-strand record of any kind (primary, supplementary, secondary) and keeps duplicates,
+MAPQ0 reads, and supplementary records of large events or with a mate elsewhere; a normal sample is measured, not flagged, its INV input is the input; measure-only modes
 still hand the INV step a BAM (process level too); a samtools failure aborts; contigs named 2 or chr2 both work, neither aborts;
 indexes of either kind; the insert cut-off is one value; provenance rejects another run's record; only INV reads the filter output.
 """
@@ -25,12 +25,13 @@ SEQ, QUAL = "A" * 50, "I" * 50
 
 
 def _make_bam(tmp_path, name, n_short=0, chrom="chr2", extra=False, tl_short=300, index="bai", n_contigs=0):
-    """3000 proper FR pairs, n_short FF pairs (insert tl_short, MAPQ 60). extra=True adds, all FF with insert 300:
-    20 pairs with MAPQ 0, 20 duplicate-flagged pairs, 20 supplementary and 20 secondary records, 10 pairs of insert 800, 10 of 1200."""
+    """3000 proper FR pairs, n_short FF pairs (insert tl_short, MAPQ 60). extra=True adds, FF: 20 pairs with MAPQ 0, 20 duplicate-flagged
+    pairs, 20 supplementary and 20 secondary records of insert 300, 20 supplementary records of insert 5000, 20 supplementary records
+    whose mate is on another chromosome, 20 supplementary records with TLEN 0, 10 pairs of insert 800, 10 of 1200."""
     recs = []
 
-    def rec(nm, p, mp, flag, tl, mq=60):
-        recs.append((p, f"{nm}\t{flag}\t{chrom}\t{p}\t{mq}\t50M\t=\t{mp}\t{tl}\t{SEQ}\t{QUAL}"))
+    def rec(nm, p, mp, flag, tl, mq=60, rnext="="):
+        recs.append((p, f"{nm}\t{flag}\t{chrom}\t{p}\t{mq}\t50M\t{rnext}\t{mp}\t{tl}\t{SEQ}\t{QUAL}"))
 
     def pair(nm, p, mp, f1, f2, tl, mq=60):
         rec(nm, p, mp, f1, tl, mq)
@@ -45,11 +46,14 @@ def _make_bam(tmp_path, name, n_short=0, chrom="chr2", extra=False, tl_short=300
             pair(f"d{i}", 520000 + i * 100, 520250 + i * 100, 65 + 1024, 129 + 1024, 300)
             rec(f"u{i}", 540000 + i * 100, 540250 + i * 100, 65 + 2048, 300)       # supplementary FF record
             rec(f"x{i}", 560000 + i * 100, 560250 + i * 100, 65 + 256, 300)        # secondary FF record
+            rec(f"v{i}", 620000 + i * 100, 625000 + i * 100, 65 + 2048, 5000)      # supplementary FF record of a LARGE event: kept
+            rec(f"w{i}", 640000 + i * 100, 100 + i, 65 + 2048, 0, rnext="chrOther")  # supplementary FF record, mate on another chromosome: kept
+            rec(f"z{i}", 660000 + i * 100, 660250 + i * 100, 65 + 2048, 0)           # supplementary FF record with TLEN 0 (bwa style): kept
         for i in range(10):
             pair(f"m{i}", 580000 + i * 100, 580700 + i * 100, 65, 129, 800)
             pair(f"g{i}", 600000 + i * 100, 601100 + i * 100, 65, 129, 1200)
     sam = tmp_path / f"{name}.sam"
-    sam.write_text(f"@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:{chrom}\tLN:1000000\n" + "".join(f"@SQ\tSN:chrUn_alt{i}\tLN:1000\n" for i in range(n_contigs)) + "\n".join(r for _, r in sorted(recs)) + "\n")
+    sam.write_text(f"@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:{chrom}\tLN:1000000\n@SQ\tSN:chrOther\tLN:1000000\n" + "".join(f"@SQ\tSN:chrUn_alt{i}\tLN:1000\n" for i in range(n_contigs)) + "\n".join(r for _, r in sorted(recs)) + "\n")
     bam = tmp_path / f"{name}.bam"
     subprocess.run(["samtools", "view", "-b", "-o", str(bam), str(sam)], check=True)
     if index:
@@ -94,7 +98,7 @@ def test_normal_sample_is_measured_not_flagged_and_input_untouched(tmp_path):
 
 
 @needs
-def test_filter_removes_exactly_the_counted_records(tmp_path):
+def test_filter_removes_the_short_records_of_any_kind_and_keeps_the_rest(tmp_path):
     bam = _make_bam(tmp_path, "aff", n_short=300, extra=True)
     r, out = _run(tmp_path, bam, 1000)
     assert r.returncode == 0, r.stderr
@@ -103,16 +107,21 @@ def test_filter_removes_exactly_the_counted_records(tmp_path):
     assert "inversions under about 1 kb not assessed" in j["text"]
     assert not os.path.islink(out / "inv_input.bam") and os.path.exists(out / "inv_input.bam.bai")
     counted = j["measured_on"]["short_same_strand_records"]
-    assert counted == 2 * (300 + 10)                                   # 300 short pairs + the 10 pairs of insert 800, both mates
-    assert _reads(out / "inv_input.bam") == _reads(bam) - counted     # the filter removed exactly the counted records
+    assert counted == 2 * (300 + 10)                                   # the RATE counts primary pairs only: 300 short + 10 of insert 800
+    # the FILTER also drops the 20 supplementary and 20 secondary records of insert 300
+    assert _reads(out / "inv_input.bam") == _reads(bam) - counted - 40
     kept = _names(out / "inv_input.bam")
-    for pref, n in (("s", 0), ("m", 0)):
-        assert not [x for x in kept if re.fullmatch(pref + r"\d+", x)]
+    assert not [x for x in kept if re.fullmatch(r"(s|m|u|x)\d+", x)]                    # primary short, insert 800, supplementary, secondary: gone
     assert len([x for x in kept if re.fullmatch(r"g\d+", x)]) == 20                  # insert 1200: kept
     assert len([x for x in kept if re.fullmatch(r"q\d+", x)]) == 40                  # MAPQ0 pairs: kept
     assert len([x for x in kept if re.fullmatch(r"d\d+", x)]) == 40                  # duplicate-flagged pairs: kept
-    assert len([x for x in kept if re.fullmatch(r"u\d+", x)]) == 20                  # supplementary records: kept
-    assert len([x for x in kept if re.fullmatch(r"x\d+", x)]) == 20                  # secondary records: kept
+    assert len([x for x in kept if re.fullmatch(r"v\d+", x)]) == 20                  # supplementary record of a LARGE event (insert 5000): kept
+    assert len([x for x in kept if re.fullmatch(r"w\d+", x)]) == 20                  # supplementary record, mate on another chromosome: kept
+    assert len([x for x in kept if re.fullmatch(r"z\d+", x)]) == 20                  # supplementary record with TLEN 0: kept (never removed at TLEN 0)
+    assert j["removed_records"] == {"primary": 620, "supplementary": 20, "secondary": 20, "total": 660}   # by type, in the record
+    assert j["removed_records"]["primary"] == counted                  # one definition: the rate's count and the filter's primary removals are the same
+    tsv = (out / "S1.inv_filter.tsv").read_text().splitlines()
+    assert tsv[0].split("\t")[-3:] == ["removed_primary", "removed_supplementary", "removed_secondary"] and tsv[1].split("\t")[-3:] == ["620", "20", "20"]
     assert (out / "S1.inv_filter.tsv").read_text().splitlines()[1].split("\t")[3:5] == ["yes", "yes"]
 
 
@@ -210,10 +219,11 @@ def test_index_handling_is_loud_and_covers_csi(tmp_path):
     assert "|| true" not in re.sub(r"#.*", "", open(SCRIPT).read()) and "2>/dev/null" not in open(SCRIPT).read()
 
 
-def test_same_chromosome_means_equals_or_same_name_in_both_places():
-    src = open(SCRIPT).read()
-    assert '($7=="=" || $7==$3)' in src and '(rnext==\\"=\\" || rnext==rname)' in src
-    assert "-F 0xD04" in src and "set -euo pipefail" in src and "--output-fmt-option level=1" in src
+def test_one_geometry_definition_serves_rate_and_filter():
+    """The rate and the filter are built from the same two shell variables, so they cannot drift apart."""
+    src = re.sub(r"(?m)^\s*#.*$", "", open(SCRIPT).read())
+    assert src.count("flag.reverse && flag.mreverse") == 1 and src.count("tlen>=1") == 1 and src.count("ELIG=") == 1
+    assert src.count("$GEO") >= 2 and src.count("$ELIG") >= 3
 
 
 def test_provenance_takes_only_this_runs_record(tmp_path):

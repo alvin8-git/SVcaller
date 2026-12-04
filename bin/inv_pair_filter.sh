@@ -14,13 +14,21 @@
 # 0.1-0.2 in normal samples) gave Delly 775,000 INV candidates and its single-threaded split-read assembly ran past 8 h.
 # With these pairs removed the same input finished in 38 min (docs/CHANGES.md 2026-12-01).
 #
-# ONE definition serves the measurement and the filter. A COUNTED record is: primary (not secondary, not supplementary),
-# mapped, paired, mate mapped, not a duplicate, MAPQ >= 1 (Delly's default -q 1), and, for the numerator, on the same
-# chromosome as its mate (RNEXT is "=" or equal to RNAME), both mates on the same strand (FF or RR), |TLEN| <= MAXINS.
-#   rate = numerator records / eligible records x 100,000   (each pair contributes both its mates to both counts, so this is
-#          the rate per 100,000 pairs)
-# The filter drops exactly the numerator records, so supplementary/secondary records (split-read evidence of inversions larger
-# than 1 kb), duplicates and MAPQ0 reads are never removed. Inversions smaller than about 1 kb are then NOT assessed by delly.
+# ONE definition of the geometry (the shell variables ELIG and GEO below, the same samtools -e text for the rate and the filter):
+#   ELIG  paired, mapped, mate mapped, not a duplicate, MAPQ >= 1 (Delly's default -q 1)
+#   GEO   both mates on the same strand (FF or RR), same chromosome (RNEXT is "=" or equal to RNAME), 1 <= |TLEN| <= MAXINS.
+#         TLEN 0 never matches: aligners such as bwa write TLEN 0 on supplementary/secondary records, and a supplementary
+#         at TLEN 0 can be the far-breakpoint evidence of an inversion over 1 kb.
+#   RATE (what the threshold was set on): over PRIMARY records only (samtools -F 0xD04), records meeting ELIG && GEO per 100,000
+#         records meeting ELIG (each pair contributes both its mates to both counts, so it is per 100,000 pairs).
+#         Supplementary and secondary records are not in the rate, so the threshold keeps its meaning.
+#   FILTER (what Delly stops seeing, only above the threshold): every record meeting ELIG && GEO is dropped, whether it is
+#         primary, SUPPLEMENTARY or SECONDARY. The artefact's supplementary alignments keep Delly's split-read assembly flooded
+#         (docs/CHANGES.md 2026-12-04: a filter that kept them left 795,000 INV candidates on a 60x sample). A supplementary or
+#         secondary record with a different chromosome, or |TLEN| > MAXINS, or TLEN 0, stays. Duplicates and MAPQ0 are never
+#         removed. The counts removed, by type, go into the record.
+# Inversions smaller than about 1 kb are then NOT assessed by delly (on a normal sample 101 of 110 PASS calls up to 1 kb were
+# lost, and 99.4% of the PASS calls over 1 kb were kept).
 # Measured on one chromosome (chr2 or 2, from the BAM header; a diffuse artefact shows everywhere), 10% of read pairs by a
 # FIXED seed (samtools -s).
 # Any samtools failure aborts the script (pipefail), never a partial rate.
@@ -39,14 +47,10 @@ if [ -z "$REGION" ]; then
     [ -n "$REGION" ] || { echo "ERROR: $bam has neither contig chr2 nor 2 in its header; cannot measure the short same-strand pair rate" >&2; exit 3; }
 fi
 
-res=$(samtools view -@ "$thr_n" -F 0xD04 $SAMP "$bam" "$REGION" | awk -v maxins="$MAXINS" '
-    function bit(f,b){return int(f/b)%2}
-    BEGIN{FS="\t"}
-    { f=$2; if(!bit(f,1) || bit(f,8) || $5<1) next
-      n++
-      if(($7=="=" || $7==$3) && bit(f,16)==bit(f,32)){ a=$9<0?-$9:$9; if(a<=maxins) k++ } }
-    END{ printf "%d %d", n+0, k+0 }')
-pairs=${res% *}; short=${res#* }
+ELIG='flag.paired && !flag.unmap && !flag.munmap && !flag.dup && mapq>=1'
+GEO="((flag.reverse && flag.mreverse) || (!flag.reverse && !flag.mreverse)) && (rnext==\"=\" || rnext==rname) && ((tlen>=1 && tlen<=$MAXINS) || (tlen<=-1 && tlen>=-$MAXINS))"
+pairs=$(samtools view -c -@ "$thr_n" -F 0xD04 $SAMP -e "$ELIG" "$bam" "$REGION")
+short=$(samtools view -c -@ "$thr_n" -F 0xD04 $SAMP -e "($ELIG) && ($GEO)" "$bam" "$REGION")
 [ "$pairs" -gt 0 ] || { echo "ERROR: no eligible reads counted on $REGION of $bam" >&2; exit 3; }
 rate=$(awk -v k="$short" -v n="$pairs" 'BEGIN{printf "%.1f", 1e5*k/n}')
 
@@ -55,12 +59,15 @@ measure_only=0
 awk -v t="$thr" 'BEGIN{exit !(t+0 <= 0)}' && measure_only=1
 flagged=$(awk -v r="$rate" -v t="$thr" 'BEGIN{print (t+0>0 && r+0>t+0) ? 1 : 0}')
 
-filtered=0
+filtered=0; rm_pri=0; rm_sup=0; rm_sec=0
 if [ "$measure_only" = 0 ] && [ "$flagged" = 1 ]; then
-    # level=1: low compression; this BAM is a work-folder intermediate for the INV step only and is never published
-    samtools view -@ "$thr_n" -b --output-fmt-option level=1 -e "!(flag.paired && !flag.unmap && !flag.munmap && !flag.secondary && !flag.supplementary && !flag.dup && mapq>=1 && ((flag.reverse && flag.mreverse) || (!flag.reverse && !flag.mreverse)) && (rnext==\"=\" || rnext==rname) && tlen<=$MAXINS && tlen>=-$MAXINS)" -o "$out.part" "$bam"
+    # level=1: low compression; this BAM is a work-folder intermediate for the INV step only and is never published.
+    # -U writes the removed records (about 5% of the BAM) to a second file, counted by type and then deleted.
+    samtools view -@ "$thr_n" -b --output-fmt-option level=1 -e "!(($ELIG) && ($GEO))" -U "$out.removed.bam" -o "$out.part" "$bam"
     mv "$out.part" "$out"
     samtools index -@ "$thr_n" "$out"
+    read -r rm_pri rm_sup rm_sec < <(samtools view -@ "$thr_n" "$out.removed.bam" | awk -F'\t' '{f=$2; if(int(f/2048)%2) s++; else if(int(f/256)%2) c++; else p++} END{print p+0, s+0, c+0}')
+    rm -f "$out.removed.bam"
     filtered=1
 else
     # not flagged, or measure-only: the INV step reads the input unchanged (symlinks, index of either kind)
@@ -78,8 +85,9 @@ yn() { [ "$1" = 1 ] && echo yes || echo no; }
 tf() { [ "$1" = 1 ] && echo true || echo false; }
 text="Delly INV input: short same-strand pairs measured at $rate per 100k pairs (threshold $thr); filtered: $(yn $filtered)"
 [ "$filtered" = 1 ] && text="$text; inversions under about 1 kb not assessed"
-printf '{"sample":"%s","run_id":"%s","input_bam":"%s","generated_utc":"%s","rate_per_100k_pairs":%s,"threshold_per_100k_pairs":%s,"flagged":%s,"filtered":%s,"inversions_under_1kb_not_assessed":%s,"measured_on":{"region":"%s","pair_fraction":%s,"seed":%s,"eligible_records":%s,"short_same_strand_records":%s,"max_insert":%s},"text":"%s"}\n' \
-    "$sample" "${INV_RUN_ID:-}" "$(readlink -f "$bam")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rate" "$thr" "$(tf $flagged)" "$(tf $filtered)" "$(tf $filtered)" "$REGION" "$FRAC" "$SEED" "$pairs" "$short" "$MAXINS" "$text" > "$sample.inv_filter.json"
-printf 'sample\trate_per_100k_pairs\tthreshold_per_100k_pairs\tfiltered\tinversions_under_1kb_not_assessed\ttext\n%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$sample" "$rate" "$thr" "$(yn $filtered)" "$(yn $filtered)" "$text" > "$sample.inv_filter.tsv"
+removed="{\"primary\":$rm_pri,\"supplementary\":$rm_sup,\"secondary\":$rm_sec,\"total\":$((rm_pri+rm_sup+rm_sec))}"
+printf '{"sample":"%s","run_id":"%s","input_bam":"%s","generated_utc":"%s","rate_per_100k_pairs":%s,"threshold_per_100k_pairs":%s,"flagged":%s,"filtered":%s,"inversions_under_1kb_not_assessed":%s,"measured_on":{"region":"%s","pair_fraction":%s,"seed":%s,"eligible_records":%s,"short_same_strand_records":%s,"max_insert":%s},"removed_records":%s,"text":"%s"}\n' \
+    "$sample" "${INV_RUN_ID:-}" "$(readlink -f "$bam")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rate" "$thr" "$(tf $flagged)" "$(tf $filtered)" "$(tf $filtered)" "$REGION" "$FRAC" "$SEED" "$pairs" "$short" "$MAXINS" "$removed" "$text" > "$sample.inv_filter.json"
+printf 'sample\trate_per_100k_pairs\tthreshold_per_100k_pairs\tfiltered\tinversions_under_1kb_not_assessed\ttext\tremoved_primary\tremoved_supplementary\tremoved_secondary\n%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$sample" "$rate" "$thr" "$(yn $filtered)" "$(yn $filtered)" "$text" "$rm_pri" "$rm_sup" "$rm_sec" > "$sample.inv_filter.tsv"
 echo "inv_pair_filter: $sample rate=$rate per 100k (eligible=$pairs short=$short, $REGION) threshold=$thr flagged=$flagged filtered=$filtered" >&2

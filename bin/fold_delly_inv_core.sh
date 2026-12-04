@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Fold Delly INV calls into an EXISTING published <sample>.sv_merged.vcf.gz without re-running Manta or the other
 # Delly types. Runs inside the Jasmine container (jasmine, awk, bgzip, tabix); bin/fold_delly_inv.sh drives it.
 #
@@ -13,12 +13,14 @@
 # (tests/test_fold_delly_inv.py compares them). TRA_CONSENSUS leaves non-TRA records untouched, so it is not re-run.
 # Aborts (never a partial file) when: the merged VCF already holds an INV record, a new record is not INV, a new ID
 # already exists, a new INFO key is not already used by the merged VCF, or the column count differs.
-set -eu
+set -euo pipefail
 sample=$1; merged=$2; dinv=$3; out=$4; fasta=$5
 export LC_ALL=C
 
-if zcat "$merged" | grep -v '^#' | grep -q 'SVTYPE=INV'; then
-    echo "ERROR: $merged already holds INV records; refusing to fold INV calls in twice" >&2; exit 1; fi
+# (awk reads everything: `grep -q` would end the pipe early and, under pipefail, read as "no INV records")
+n_have=$(zcat "$merged" | awk -F'\t' '!/^#/ && $8 ~ /(^|;)SVTYPE=INV(;|$)/{n++} END{print n+0}')
+if [ "$n_have" -gt 0 ]; then
+    echo "ERROR: $merged already holds $n_have INV records; refusing to fold INV calls in twice" >&2; exit 1; fi
 
 # --- Delly pre-filter: verbatim from modules/jasmine/merge.nf (vcfs[1]) ---
 zcat "$dinv" | awk '
@@ -35,7 +37,7 @@ zcat "$dinv" | awk '
         }' > delly_inv_f.vcf
 
 nrec=$(grep -vc '^#' delly_inv_f.vcf || true)
-ncol=$(zcat "$merged" | grep -m1 '^#CHROM' | awk -F'\t' '{print NF}')
+ncol=$(zcat "$merged" | awk -F'\t' '/^#CHROM/{print NF; exit}')
 : > inv_records.txt
 if [ "${nrec:-0}" -gt 0 ]; then
     grep '^#' delly_inv_f.vcf > manta_stub.vcf          # header-only: the Manta slot of SUPP_VEC
@@ -73,8 +75,17 @@ if [ "${nrec:-0}" -gt 0 ]; then
             print
         }' inv.jasmine.vcf > inv.filt.vcf
     grep -v '^#' inv.filt.vcf > inv_records.txt || true
+    # Jasmine does not merge two records of one file, so every pre-filtered record must come out of it
+    n_jas=$(grep -vc '^#' inv.jasmine.vcf || true)
+    [ "${n_jas:-0}" -eq "$nrec" ] || { echo "ERROR: $nrec INV records went into jasmine, $n_jas came out" >&2; exit 1; }
 fi
 n_new=$(grep -c . inv_records.txt || true)
+# the post-merge filter may drop single-caller records over 10 kb, and nothing else
+n_dropped=$(( ${n_jas:-0} - ${n_new:-0} ))
+if [ "${nrec:-0}" -gt 0 ]; then
+    n_big=$(awk -F'\t' '!/^#/{ if(match($8,/SVLEN=-?[0-9]+/)){l=substr($8,RSTART+6,RLENGTH-6)+0; if(l<0)l=-l; if(l>10000)b++} } END{print b+0}' inv.jasmine.vcf)
+    [ "$n_dropped" -le "$n_big" ] || { echo "ERROR: $n_dropped records dropped after jasmine but only $n_big are over 10 kb" >&2; exit 1; }
+fi
 
 # --- checks, then the combined file ---
 if [ "${n_new:-0}" -gt 0 ]; then
@@ -100,4 +111,4 @@ zcat "$merged" | grep '^#' > combined.vcf
 bgzip -c combined.vcf > "$out.part"
 tabix -p vcf "$out.part"
 mv "$out.part" "$out"; mv "$out.part.tbi" "$out.tbi"
-echo "folded_inv_records=${n_new:-0} delly_inv_records_in=$(zcat "$dinv" | grep -vc '^#' || true) passing_prefilter=${nrec:-0} sample=$sample"
+echo "folded_inv_records=${n_new:-0} dropped_over_10kb_single_caller=${n_dropped} delly_inv_records_in=$(zcat "$dinv" | grep -vc '^#' || true) passing_prefilter=${nrec:-0} sample=$sample"

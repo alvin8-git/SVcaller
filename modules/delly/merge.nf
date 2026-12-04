@@ -1,6 +1,8 @@
 process DELLY_MERGE {
     tag "${meta.id}"
     label 'process_single'
+    // pipefail: a failing `bcftools concat` in the pipe below once could leave an empty or partial merged VCF behind unnoticed
+    shell '/bin/bash', '-euo', 'pipefail'
 
     input:
     tuple val(meta), path(vcfs)
@@ -27,6 +29,16 @@ process DELLY_MERGE {
         ${meta.id}.delly.BND.vcf | \\
     bcftools sort -O z -o ${meta.id}.delly.sv.vcf.gz
     tabix -p vcf ${meta.id}.delly.sv.vcf.gz
+
+    # The merge must keep every record: sum of the five inputs = records in the output.
+    n_in=0
+    for vcf in ${meta.id}.delly.DEL.vcf ${meta.id}.delly.INS.vcf \
+                ${meta.id}.delly.INV.vcf ${meta.id}.delly.DUP.vcf \
+                ${meta.id}.delly.BND.vcf; do
+        n_in=\$(( n_in + \$(bcftools view -H "\$vcf" | wc -l) ))
+    done
+    n_out=\$(bcftools view -H ${meta.id}.delly.sv.vcf.gz | wc -l)
+    [ "\$n_in" -eq "\$n_out" ] || { echo "ERROR: DELLY_MERGE input records \$n_in, output records \$n_out" >&2; exit 1; }
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":
