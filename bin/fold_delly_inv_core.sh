@@ -37,7 +37,7 @@ zcat "$dinv" | awk '
         }' > delly_inv_f.vcf
 
 nrec=$(grep -vc '^#' delly_inv_f.vcf || true)
-ncol=$(zcat "$merged" | awk -F'\t' '/^#CHROM/{print NF; exit}')
+ncol=$(zcat "$merged" | awk -F'\t' '/^#CHROM/{n=NF} END{print n}')     # no early `exit`: zcat would get SIGPIPE and pipefail would abort silently on a big VCF
 : > inv_records.txt
 if [ "${nrec:-0}" -gt 0 ]; then
     grep '^#' delly_inv_f.vcf > manta_stub.vcf          # header-only: the Manta slot of SUPP_VEC

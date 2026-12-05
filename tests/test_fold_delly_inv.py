@@ -212,3 +212,12 @@ def test_driver_folds_a_real_bcf_end_to_end(tmp_path):
     assert "folded_inv_records=1" in r.stdout
     rows = [l for l in gzip.open(tmp_path / "out" / "S1.sv_merged.vcf.gz", "rt").read().splitlines() if not l.startswith("#")]
     assert len(rows) == 2 and any("SVTYPE=INV" in x and "SUPP_VEC=01" in x for x in rows)
+
+
+def test_core_survives_a_merged_vcf_too_big_for_the_pipe_buffer(tmp_path):
+    """`zcat | awk ... exit` ended the pipe early; under pipefail the script aborted silently on a real (18,000-record) merged VCF,
+    while the small fixtures of the other tests finished before the SIGPIPE could happen."""
+    recs = [f"chr1\t{1000 + i}\tDEL{i:06d}\tN\t<DEL>\t.\tPASS\tSVTYPE=DEL;END={2000 + i};SVLEN=-1000;SUPP=2;SUPP_VEC=11;STRANDS=??\tGT\t0/1\n" for i in range(200000)]
+    r = _run(tmp_path, "".join(recs), inv("chr2", 5000, 9000, 1))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "folded_inv_records=1" in r.stdout
